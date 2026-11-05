@@ -4,19 +4,23 @@ authors:
   - family-names: "Chandel"
     given-names: "Vishal"
     orcid: "https://orcid.org/0009-0006-0552-8551"
-    affiliation: "Jawaharlal Nehru Government Engineering College (JNGEC)"
+    affiliation: "Department of Electronics and Communication Engineering, Jawaharlal Nehru Government Engineering College (JNGEC), Sundernagar, Mandi, HP 175018, India"
+    email: "chandelvishal445@gmail.com"
   - family-names: "Sharma"
     given-names: "Richa"
-    affiliation: "Dr. B. R. Ambedkar National Institute of Technology (NITJ)"
-title: "NeuroSync-MoE: Hierarchical Spectral-Spatial Mixture-of-Experts with Diffusion-Guided Test-Time Adaptation for EEG Alcoholism Detection"
-version: 1.0.0
-date-released: 2026-10-24
+    affiliation: "Department of Instrumentation and Control Engineering, Dr. B. R. Ambedkar National Institute of Technology (NITJ), Jalandhar, Punjab 144008, India"
+    email: "richas@nitj.ac.in"
+title: "NeuroSync-MoE: Hierarchical Spectral-Spatial Mixture of Experts with Contrastive Pre-training and Test-Time Latent Diffusion for Subject-Independent EEG Alcoholism Biomarker Discovery"
+version: 1.1.0
+date-released: "2026-11-05"
 license: MIT
 repository-code: "https://github.com/Vishal442005/NeuroSync-Moe"
 keywords:
   - "Electroencephalography (EEG)"
-  - "Alcohol Use Disorder"
-  - "Mixture of Experts"
+  - "Alcohol Use Disorder (AUD)"
+  - "Mixture of Experts (MoE)"
   - "Subject-Independent Holdout"
   - "Diffusion Test-Time Adaptation"
   - "Domain Generalization"
+  - "Self-Supervised Learning"
+  - "Biomarker Discovery"

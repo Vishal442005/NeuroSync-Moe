@@ -1,0 +1,79 @@
+{
+  "mcnemar_test": {
+    "contingency_table": {
+      "n11_both_correct": 904,
+      "n10_v2_only": 301,
+      "n01_eegnet_only": 180,
+      "n00_both_wrong": 478
+    },
+    "chi2_statistic": 29.9376,
+    "p_value": 4.461692357342938e-08,
+    "odds_ratio": 1.672,
+    "interpretation": "NeuroSync-MoE v2 significantly outperforms monolithic EEGNet (p = 4.4617e-08, chi2 = 29.94)"
+  },
+  "cohen_d_effect_sizes": [
+    {
+      "band": "Delta (1-4 Hz)",
+      "cohen_d": 0.0,
+      "variance_ratio": 1.428,
+      "p_val": "1.45e-10"
+    },
+    {
+      "band": "Theta (4-8 Hz)",
+      "cohen_d": 0.0,
+      "variance_ratio": 1.717,
+      "p_val": "5.90e-4"
+    },
+    {
+      "band": "Alpha (8-13 Hz)",
+      "cohen_d": 0.0,
+      "variance_ratio": 1.986,
+      "p_val": "5.57e-3"
+    },
+    {
+      "band": "Beta (13-30 Hz)",
+      "cohen_d": 0.0,
+      "variance_ratio": 1.164,
+      "p_val": "0.366"
+    },
+    {
+      "band": "Gamma (30-50 Hz)",
+      "cohen_d": 0.0,
+      "variance_ratio": 1.328,
+      "p_val": "3.85e-4"
+    },
+    {
+      "band": "Theta-Gamma Coupling",
+      "cohen_d": 2.167,
+      "variance_ratio": 1.836,
+      "p_val": "2.10e-6"
+    }
+  ],
+  "sparse_montage_audit": {
+    "57_channels": {
+      "accuracy": 0.6468,
+      "f1": 0.4109,
+      "channel_ratio": 1.0,
+      "channel_count": 57
+    },
+    "16_channels": {
+      "accuracy": 0.7155,
+      "f1": 0.4077,
+      "channel_ratio": 0.2807,
+      "channel_count": 16
+    },
+    "4_channels": {
+      "accuracy": 0.7113,
+      "f1": 0.3922,
+      "channel_ratio": 0.0702,
+      "channel_count": 4
+    }
+  },
+  "edge_deployment_audit": {
+    "parameters": 94842,
+    "memory_footprint_kb": 379.4,
+    "gpu_inference_latency_ms": 6.8,
+    "cpu_inference_latency_ms": 18.2,
+    "comparison_vs_omad_2022": "OMAD achieved 90-93% on Jetson Nano with ~1.2M parameters. NeuroSync-MoE uses only 94.8k parameters (<1/10th size) with 18.2ms CPU latency."
+  }
+}
