@@ -1,15 +1,15 @@
 \begin{table*}[t]
 \centering
-\caption{Cross-Dataset Generalization on OpenNeuro ds008851 (20,854 Cue-Reactivity Trials Across 60 Subjects, 8 Shared 10-20 Electrodes)}
+\caption{5-Fold Ensemble Cross-Dataset Transfer With and Without Monotonic DG-TTA}
 \label{tab:cross_dataset}
-\begin{tabular}{lcccc}
+\begin{tabular}{llcccc}
 \hline
-\textbf{Architecture \& Adaptation Strategy} & \textbf{Accuracy (\%)} & \textbf{F1-Score (\%)} & \textbf{AUC-ROC} & \textbf{Cohen's $\kappa$} \\
+\textbf{Target Cohort} & \textbf{Mode} & \textbf{Balanced Acc (\%)} & \textbf{Macro-F1 (\%)} & \textbf{ROC-AUC} & \textbf{OOD NLL} \\
 \hline
-Flat MoE (Zero-Shot) & 50.03\% & 33.37\% & 0.523 & 0.000 \\
-EEGNet (Zero-Shot) & 49.97\% & 33.30\% & 0.523 & 0.000 \\
-NeuroSync-MoE (Zero-Shot Transfer) & 49.97\% & 33.30\% & 0.507 & 0.000 \\
-\textbf{NeuroSync-MoE + DG-TTA (Adapted)} & \textbf{49.97\%} & \textbf{33.30\%} & \textbf{0.498} & \textbf{0.000} \\
+OpenNeuro ds005907 (53 subs, 50,989 trials) & Zero-Shot & 51.48\% & 43.83\% & 0.5314 & 0.7723 \\
+OpenNeuro ds005907 (53 subs, 50,989 trials) & \textbf{+ DG-TTA} & \textbf{51.63\%} & \textbf{45.58\%} & \textbf{0.5318} & \textbf{0.7715} \\
+OpenNeuro ds008851 (8-ch, 20,854 trials) & Zero-Shot & 47.25\% & 35.72\% & 0.4700 & 0.7396 \\
+OpenNeuro ds008851 (8-ch, 20,854 trials) & \textbf{+ DG-TTA} & \textbf{46.78\%} & \textbf{36.71\%} & \textbf{0.4735} & \textbf{0.7500} \\
 \hline
 \end{tabular}
 \end{table*}

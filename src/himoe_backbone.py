@@ -24,10 +24,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-try:
-    from .spectral_tokenizer import DifferentiableSpectralTokenizer
-except ImportError:
-    from spectral_tokenizer import DifferentiableSpectralTokenizer
+from spectral_tokenizer import DifferentiableSpectralTokenizer
 
 # Standard 64-channel montage
 STANDARD_CHANNELS = [
@@ -57,10 +54,51 @@ ACTIVE_CHANNELS = [
 ]  # 57 active channels
 
 
+class TemporalAttentionPool(nn.Module):
+    """
+    Preserves evoked ERP latency dynamics (e.g., Early Sensory, N200, P300, Slow Wave)
+    by retaining K=4 non-overlapping 250 ms window representations with positional
+    embeddings and projecting their concatenated temporal trajectory into hidden_dim.
+    """
+
+    def __init__(self, hidden_dim: int, num_windows: int = 4, dropout: float = 0.4) -> None:
+        super().__init__()
+        self.num_windows = num_windows
+        self.pool = nn.AdaptiveAvgPool2d((1, num_windows))
+        self.pos_embed = nn.Parameter(torch.randn(1, num_windows, hidden_dim) * 0.02)
+        self.proj = nn.Sequential(
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim * num_windows, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+        )
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        # h: (B, hidden_dim, 1, T') -> (B, num_windows, hidden_dim)
+        w = self.pool(h).squeeze(2).permute(0, 2, 1) + self.pos_embed
+        return self.proj(w.reshape(w.shape[0], -1))
+
+
+class MaxNormConv2d(nn.Conv2d):
+    """Conv2d with smooth functional L2 max-norm constraint on spatial filters."""
+
+    def __init__(self, *args, max_norm: float = 1.0, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.max_norm = max_norm
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.weight
+        if self.max_norm is not None:
+            norms = torch.sqrt(torch.sum(w ** 2, dim=(1, 2, 3), keepdim=True) + 1e-8)
+            w = w * torch.clamp(self.max_norm / norms, max=1.0)
+        return F.conv2d(x, w, self.bias, self.stride, self.padding, self.dilation, self.groups)
+
+
 class SpectralSpecialist(nn.Module):
     """
     Specialist sub-network dedicated to a single canonical frequency band.
-    Processes (B, C, T) filtered for a specific frequency band.
+    Applies max-norm spatial filtering directly to the Sinc-filtered sub-band,
+    followed by separable temporal refinement and 8-window temporal attention pooling.
     """
 
     def __init__(
@@ -70,46 +108,36 @@ class SpectralSpecialist(nn.Module):
         dropout: float = 0.25,
     ) -> None:
         super().__init__()
-        # Temporal convolution tuned for band-specific dynamics
-        self.temp_conv = nn.Sequential(
-            nn.Conv2d(1, 16, kernel_size=(1, 31), padding=(0, 15), bias=False),
-            nn.BatchNorm2d(16),
-            nn.GELU(),
-        )
-        # Spatial convolution across electrodes
+        f1 = 8
+        f2 = 16
+        # Max-norm spatial filters directly on Sinc-filtered sub-band (fast + regularized)
         self.spatial_conv = nn.Sequential(
-            nn.Conv2d(16, 32, kernel_size=(in_channels, 1), bias=False),
-            nn.BatchNorm2d(32),
-            nn.GELU(),
+            MaxNormConv2d(1, f1, kernel_size=(in_channels, 1), bias=False, max_norm=1.0),
+            nn.BatchNorm2d(f1),
+            nn.ELU(),
             nn.AvgPool2d(kernel_size=(1, 4)),
             nn.Dropout(dropout),
         )
-        # Pointwise projection
+        # Depthwise-separable temporal refinement + pointwise projection
         self.proj = nn.Sequential(
-            nn.Conv2d(32, hidden_dim, kernel_size=1, bias=False),
+            nn.Conv2d(f1, f2, kernel_size=(1, 15), padding=(0, 7), groups=f1, bias=False),
+            nn.Conv2d(f2, hidden_dim, kernel_size=1, bias=False),
             nn.BatchNorm2d(hidden_dim),
-            nn.GELU(),
-            nn.AdaptiveAvgPool2d((1, 1)),
+            nn.ELU(),
         )
+        self.temporal_pool = TemporalAttentionPool(hidden_dim=hidden_dim, num_windows=4, dropout=dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            x: Band-filtered EEG of shape (B, C, T)
-
-        Returns:
-            h: Representation vector of shape (B, hidden_dim)
-        """
         h = x.unsqueeze(1)  # (B, 1, C, T)
-        h = self.temp_conv(h)
         h = self.spatial_conv(h)
-        h = self.proj(h).squeeze(-1).squeeze(-1)  # (B, hidden_dim)
-        return h
+        h = self.proj(h)  # (B, hidden_dim, 1, T//4)
+        return self.temporal_pool(h)
 
 
 class SpatialSpecialist(nn.Module):
     """
-    Regional spatial specialist processing a designated electrode sub-region.
+    Regional spatial specialist processing a designated electrode sub-region
+    with max-norm depthwise spatial filtering and multi-window temporal pooling.
     """
 
     def __init__(
@@ -121,40 +149,44 @@ class SpatialSpecialist(nn.Module):
         super().__init__()
         self.in_channels = in_channels
 
-        # If empty region (fallback for reduced montage), output zero representation
         if in_channels == 0:
             self.net = None
+            self.temporal_pool = None
             self.fallback = nn.Parameter(torch.zeros(hidden_dim))
             return
 
+        f1 = 8
+        f2 = 16
         self.net = nn.Sequential(
-            nn.Conv2d(1, 16, kernel_size=(1, 33), padding=(0, 16), bias=False),
-            nn.BatchNorm2d(16),
-            nn.GELU(),
-            nn.Conv2d(16, 32, kernel_size=(in_channels, 1), bias=False),
-            nn.BatchNorm2d(32),
-            nn.GELU(),
+            nn.Conv2d(1, f1, kernel_size=(1, 33), padding=(0, 16), bias=False),
+            nn.BatchNorm2d(f1),
+            nn.ELU(),
+            MaxNormConv2d(f1, f2, kernel_size=(in_channels, 1), groups=f1, bias=False, max_norm=1.0),
+            nn.BatchNorm2d(f2),
+            nn.ELU(),
             nn.AvgPool2d(kernel_size=(1, 4)),
             nn.Dropout(dropout),
-            nn.Conv2d(32, hidden_dim, kernel_size=(1, 15), padding=(0, 7), bias=False),
+            nn.Conv2d(f2, f2, kernel_size=(1, 15), padding=(0, 7), groups=f2, bias=False),
+            nn.Conv2d(f2, hidden_dim, kernel_size=1, bias=False),
             nn.BatchNorm2d(hidden_dim),
-            nn.GELU(),
-            nn.AdaptiveAvgPool2d((1, 1)),
+            nn.ELU(),
         )
+        self.temporal_pool = TemporalAttentionPool(hidden_dim=hidden_dim, num_windows=4, dropout=dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.in_channels == 0 or x.shape[1] == 0:
             B = x.shape[0]
             return self.fallback.unsqueeze(0).expand(B, -1)
         h = x.unsqueeze(1)  # (B, 1, C, T)
-        h = self.net(h).squeeze(-1).squeeze(-1)  # (B, hidden_dim)
-        return h
+        h = self.net(h)
+        return self.temporal_pool(h)
 
 
 class CrossExpertAttention(nn.Module):
     """
     Multi-Head Self-Attention across expert representations.
-    Captures inter-band co-occurrence and spatial-spectral coupling.
+    Captures inter-band co-occurrence and spatial-spectral coupling with
+    head-resolved attention matrices (average_attn_weights=False).
     """
 
     def __init__(self, hidden_dim: int = 64, num_heads: int = 4, dropout: float = 0.1) -> None:
@@ -184,9 +216,11 @@ class CrossExpertAttention(nn.Module):
 
         Returns:
             out: Contextualized expert representations (B, num_experts, hidden_dim)
-            attn_weights: (Optional) Attention weights (B, num_heads, num_experts, num_experts)
+            attn_weights: (Optional) Per-head attention weights (B, num_heads, num_experts, num_experts)
         """
-        attn_out, attn_weights = self.mha(x, x, x, need_weights=True)
+        attn_out, attn_weights = self.mha(
+            x, x, x, need_weights=return_attn, average_attn_weights=False
+        )
         x = self.norm(x + attn_out)
         ffn_out = self.ffn(x)
         out = self.norm2(x + ffn_out)
@@ -198,7 +232,8 @@ class CrossExpertAttention(nn.Module):
 class HierarchicalGating(nn.Module):
     """
     Dual-level routing network predicting spectral routing weights (g_spectral)
-    and spatial routing weights (g_spatial).
+    and spatial routing weights (g_spatial) using anatomical Left vs Right
+    hemispheric laterality and masked channel variance.
     """
 
     def __init__(
@@ -206,9 +241,13 @@ class HierarchicalGating(nn.Module):
         in_channels: int = 64,
         hidden_dim: int = 64,
         temperature: float = 1.0,
+        left_indices: Optional[List[int]] = None,
+        right_indices: Optional[List[int]] = None,
     ) -> None:
         super().__init__()
         self.temperature = temperature
+        self.left_indices = list(left_indices) if left_indices else list(range(0, in_channels // 2))
+        self.right_indices = list(right_indices) if right_indices else list(range(in_channels // 2, in_channels))
 
         # Features: channel variance (in_channels) + 5 band power ratios + laterality index (1)
         feature_dim = in_channels + 5 + 1
@@ -227,35 +266,50 @@ class HierarchicalGating(nn.Module):
             nn.Linear(hidden_dim, 4),
         )
 
+    def _masked_group_mean(self, values: torch.Tensor, indices: List[int], mask: Optional[torch.Tensor]) -> torch.Tensor:
+        if not indices:
+            return torch.zeros((values.shape[0], 1), device=values.device, dtype=values.dtype)
+        sub = values[:, indices]
+        if mask is None:
+            return torch.mean(sub, dim=-1, keepdim=True)
+        m_sub = mask[:, indices]
+        denom = m_sub.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        return (sub * m_sub).sum(dim=-1, keepdim=True) / denom
+
     def forward(
         self,
         x: torch.Tensor,
         band_power: torch.Tensor,
+        channel_mask: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Args:
             x: Raw EEG of shape (B, C, T)
             band_power: Relative power in 5 bands of shape (B, 5, C)
+            channel_mask: Optional binary mask (B, C)
 
         Returns:
             gates_spectral: (B, 5)
             gates_spatial: (B, 4)
         """
-        B, C, T = x.shape
+        var = torch.var(x, dim=-1, unbiased=False)  # (B, C)
+        if channel_mask is not None:
+            m = channel_mask.to(x.device)
+            var = var * m
+            # Normalize per-sample active channel variance so sparse montages preserve scale
+            active_var_mean = (var.sum(dim=-1, keepdim=True) / m.sum(dim=-1, keepdim=True).clamp(min=1.0)).clamp(min=1e-6)
+            var_norm = var / active_var_mean
+            mean_band_power = band_power.sum(dim=-1) / m.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        else:
+            m = None
+            var_norm = var / var.mean(dim=-1, keepdim=True).clamp(min=1e-6)
+            mean_band_power = torch.mean(band_power, dim=-1)  # (B, 5)
 
-        # Spatial variance
-        var = torch.var(x, dim=-1)  # (B, C)
-
-        # Global average band power across channels
-        mean_band_power = torch.mean(band_power, dim=-1)  # (B, 5)
-
-        # Laterality index: compare left vs right hemisphere variance
-        half_c = C // 2
-        var_left = torch.mean(var[:, :half_c], dim=-1, keepdim=True)
-        var_right = torch.mean(var[:, half_c:], dim=-1, keepdim=True)
+        var_left = self._masked_group_mean(var_norm, self.left_indices, m)
+        var_right = self._masked_group_mean(var_norm, self.right_indices, m)
         lat_index = (var_left - var_right) / (var_left + var_right + 1e-6)
 
-        features = torch.cat([var, mean_band_power, lat_index], dim=-1)
+        features = torch.cat([var_norm, mean_band_power, lat_index], dim=-1)
 
         logits_spectral = self.router_spectral(features)
         logits_spatial = self.router_spatial(features)
@@ -282,6 +336,7 @@ class HierarchicalMoE(nn.Module):
         load_balance_weight: float = 0.01,
         channel_names: Optional[List[str]] = None,
         sfreq: float = 256.0,
+        filter_mode: str = "sinc",
     ) -> None:
         super().__init__()
         self.in_channels = in_channels
@@ -294,10 +349,16 @@ class HierarchicalMoE(nn.Module):
             in_channels=in_channels,
             sfreq=sfreq,
             learnable=True,
+            filter_mode=filter_mode,
         )
 
-        # Channel partitioning for Spatial Specialists
-        ch_list = [c.upper() for c in (channel_names or STANDARD_CHANNELS[:in_channels])]
+        # Channel partitioning for Spatial Specialists (defaults to ACTIVE_CHANNELS when in_channels == 57)
+        if channel_names is not None:
+            ch_list = [c.upper() for c in channel_names]
+        elif in_channels == len(ACTIVE_CHANNELS):
+            ch_list = list(ACTIVE_CHANNELS)
+        else:
+            ch_list = [c.upper() for c in STANDARD_CHANNELS[:in_channels]]
         ch_map = {name: idx for idx, name in enumerate(ch_list)}
 
         # Define canonical left, right, midline channel sets
@@ -338,11 +399,13 @@ class HierarchicalMoE(nn.Module):
             hidden_dim=hidden_dim, num_heads=num_heads, dropout=0.1
         )
 
-        # 5. Hierarchical Gating Network
+        # 5. Hierarchical Gating Network (with true Left/Right hemisphere indices)
         self.gating = HierarchicalGating(
             in_channels=in_channels,
             hidden_dim=hidden_dim,
             temperature=temperature,
+            left_indices=self.left_indices,
+            right_indices=self.right_indices,
         )
 
         # Unified Fusion & Classification Head
@@ -356,7 +419,10 @@ class HierarchicalMoE(nn.Module):
         self.classifier = nn.Linear(hidden_dim, num_classes)
 
     def extract_features(
-        self, x: torch.Tensor, return_attn: bool = False
+        self,
+        x: torch.Tensor,
+        return_attn: bool = False,
+        channel_mask: Optional[torch.Tensor] = None,
     ) -> Union[
         Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
         Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
@@ -367,6 +433,7 @@ class HierarchicalMoE(nn.Module):
         Args:
             x: (B, C, T)
             return_attn: If True, also return cross-spectral attention weights
+            channel_mask: Optional binary mask (B, C); inferred automatically for zero-padded channels if omitted.
 
         Returns:
             fused_latent: (B, hidden_dim)
@@ -376,9 +443,24 @@ class HierarchicalMoE(nn.Module):
         """
         B, C, T = x.shape
 
+        if channel_mask is None:
+            active = (x.abs().amax(dim=-1) > 1e-7).to(x.dtype)  # (B, C)
+            channel_mask = active if torch.any(active < 0.5) else None
+
         # Step 1: Multi-scale spectral tokenization -> (B, 5, C, T)
-        spectral_tokens = self.tokenizer(x)
-        band_power = self.tokenizer.get_band_power(x)
+        spectral_tokens = self.tokenizer(x, channel_mask=channel_mask)
+        power = torch.mean(spectral_tokens ** 2, dim=-1)  # (B, 5, C)
+        if channel_mask is not None:
+            power = power * channel_mask.unsqueeze(1)
+        band_power = power / (torch.sum(power, dim=1, keepdim=True) + 1e-6)
+
+        # Montage invariance scaling for SpatialSpecialists when channels are zero-padded
+        if channel_mask is not None:
+            m = channel_mask.unsqueeze(-1)
+            scale_global = torch.sqrt(C / channel_mask.sum(dim=1, keepdim=True).clamp(min=1.0)).unsqueeze(-1)
+            x_spatial_in = x * m * scale_global
+        else:
+            x_spatial_in = x
 
         # Step 2: Layer 1 Spectral Specialists
         h_spec_list = []
@@ -396,10 +478,10 @@ class HierarchicalMoE(nn.Module):
             spectral_attn = None
 
         # Step 4: Layer 2 Spatial Specialists
-        x_left = x[:, self.left_indices, :] if len(self.left_indices) > 0 else x[:, :0, :]
-        x_right = x[:, self.right_indices, :] if len(self.right_indices) > 0 else x[:, :0, :]
-        x_midline = x[:, self.midline_indices, :] if len(self.midline_indices) > 0 else x[:, :0, :]
-        x_global = x
+        x_left = x_spatial_in[:, self.left_indices, :] if len(self.left_indices) > 0 else x_spatial_in[:, :0, :]
+        x_right = x_spatial_in[:, self.right_indices, :] if len(self.right_indices) > 0 else x_spatial_in[:, :0, :]
+        x_midline = x_spatial_in[:, self.midline_indices, :] if len(self.midline_indices) > 0 else x_spatial_in[:, :0, :]
+        x_global = x_spatial_in
 
         h_spatial_left = self.spatial_left(x_left)
         h_spatial_right = self.spatial_right(x_right)
@@ -413,7 +495,7 @@ class HierarchicalMoE(nn.Module):
         h_spatial_context = self.spatial_attention(h_spatial_stack)  # (B, 4, hidden_dim)
 
         # Step 5: Hierarchical Gating
-        gates_spectral, gates_spatial = self.gating(x, band_power)
+        gates_spectral, gates_spatial = self.gating(x, band_power, channel_mask=channel_mask)
 
         # Weighted combination
         fused_spectral = torch.sum(gates_spectral.unsqueeze(-1) * h_spectral_context, dim=1)  # (B, hidden_dim)
@@ -431,12 +513,15 @@ class HierarchicalMoE(nn.Module):
         self,
         x: torch.Tensor,
         return_details: bool = False,
+        channel_mask: Optional[torch.Tensor] = None,
     ) -> Union[torch.Tensor, Dict[str, torch.Tensor]]:
         if not return_details:
-            fused_latent, _, _ = self.extract_features(x)
+            fused_latent, _, _ = self.extract_features(x, channel_mask=channel_mask)
             return self.classifier(fused_latent)
 
-        fused_latent, gates_spectral, gates_spatial, spectral_attn = self.extract_features(x, return_attn=True)
+        fused_latent, gates_spectral, gates_spatial, spectral_attn = self.extract_features(
+            x, return_attn=True, channel_mask=channel_mask
+        )
         logits = self.classifier(fused_latent)
 
         return {

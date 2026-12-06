@@ -11,17 +11,22 @@ representations without any manual labels, using:
 
 from __future__ import annotations
 
+import os
 from typing import Dict, Optional, Tuple
 
-import pytorch_lightning as pl
+if os.environ.get("NEUROSYNC_LITE_DM") == "1":
+    class _LightningModuleFallback:
+        def __init__(self):
+            pass
+    _PLModuleBase = _LightningModuleFallback
+else:
+    import pytorch_lightning as pl
+    _PLModuleBase = pl.LightningModule
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-try:
-    from .himoe_backbone import HierarchicalMoE
-except ImportError:
-    from himoe_backbone import HierarchicalMoE
+from himoe_backbone import HierarchicalMoE
 
 
 class SpectralSpatialAugmenter:
@@ -41,37 +46,39 @@ class SpectralSpatialAugmenter:
 
     def spectral_mask(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Spectral View: applies random band-stop attenuation or temporal masking.
+        Spectral View: applies random frequency-notch/band attenuation via FFT plus temporal masking.
         """
         B, C, T = x.shape
         x_aug = x.clone()
 
-        # Add light Gaussian noise
-        if self.gaussian_noise_std > 0:
-            noise = torch.randn_like(x_aug) * self.gaussian_noise_std
-            x_aug = x_aug + noise
+        # Random frequency-band attenuation in Fourier domain (0.5-50 Hz)
+        if torch.rand(1).item() < self.spectral_mask_prob:
+            X_fft = torch.fft.rfft(x_aug, dim=-1)
+            n_freqs = X_fft.shape[-1]
+            band_start = torch.randint(1, max(2, n_freqs - 10), (1,)).item()
+            band_width = torch.randint(3, 12, (1,)).item()
+            X_fft[:, :, band_start : min(n_freqs, band_start + band_width)] *= 0.15
+            x_aug = torch.fft.irfft(X_fft, n=T, dim=-1)
 
-        # Random temporal segment masking (10-20% time window)
-        mask_len = int(T * 0.15)
-        start = torch.randint(0, T - mask_len, (1,)).item()
+        # Light Gaussian noise
+        if self.gaussian_noise_std > 0:
+            x_aug = x_aug + torch.randn_like(x_aug) * self.gaussian_noise_std
+
+        # Random temporal segment masking (~12% time window)
+        mask_len = max(4, int(T * 0.12))
+        start = torch.randint(0, max(1, T - mask_len), (1,)).item()
         x_aug[:, :, start : start + mask_len] = 0.0
 
         return x_aug
 
     def spatial_dropout(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Spatial View: randomly zeroes out a subset of electrode channels.
+        Spatial View: vectorized random channel masking across trials.
         """
-        B, C, T = x.shape
-        x_aug = x.clone()
-
-        # Random channel mask per sample
-        num_drop = max(1, int(C * self.channel_dropout_ratio))
-        for b in range(B):
-            drop_indices = torch.randperm(C)[:num_drop]
-            x_aug[b, drop_indices, :] = 0.0
-
-        return x_aug
+        B, C, _ = x.shape
+        keep_prob = 1.0 - self.channel_dropout_ratio
+        mask = (torch.rand(B, C, 1, device=x.device) < keep_prob).to(x.dtype)
+        return x * mask
 
     def generate_views(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """
@@ -101,7 +108,7 @@ class ContrastiveProjectionHead(nn.Module):
         return F.normalize(z, dim=-1)
 
 
-class ContrastivePretrainer(pl.LightningModule):
+class ContrastivePretrainer(_PLModuleBase):
     """
     PyTorch Lightning module for self-supervised contrastive pre-training.
     """

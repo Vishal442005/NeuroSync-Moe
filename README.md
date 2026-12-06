@@ -1,13 +1,10 @@
 # NeuroSync-MoE: Hierarchical Spectral-Spatial Mixture-of-Experts with Diffusion-Guided Test-Time Adaptation for EEG Alcoholism Detection
 
-[![Release](https://img.shields.io/badge/Release-v1.1.0-blue.svg)](https://github.com/Vishal442005/NeuroSync-Moe/releases/tag/v1.1.0)
-[![DOI](https://zenodo.org/badge/1427798271.svg)](https://zenodo.org/badge/latestdoi/1427798271)
-[![ORCID: Vishal Chandel](https://img.shields.io/badge/ORCID-0009--0006--0552--8551-A6CE39.svg)](https://orcid.org/0009-0006-0552-8551)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
 [![Lightning 2.0+](https://img.shields.io/badge/Lightning-2.0+-792ee5.svg)](https://lightning.ai/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+[![Target Journal](https://img.shields.io/badge/Journal-Elsevier%20CBM%20%7C%20BSPC-blue.svg)](manuscript_bspc.docx)
 
 ---
 
@@ -136,13 +133,14 @@ repository/
 │   └── generate_publication_results.py # Generator for all 12 figures and 12 tables
 ├── checkpoints/                   # Trained model weights
 │   ├── README.md                  # Checkpoint registry & checksums
-│   ├── best_neurosync_himoe_epoch=03_val_acc=0.690.ckpt # Best baseline model
-│   └── best_v2_epoch=01_val_acc=0.683.ckpt              # Best v2 model (64.68% holdout acc)
-└── results/                       # Complete evaluation package
+│   └── best_neurosync_himoe_epoch=03_val_acc=0.690.ckpt # Best fine-tuned model
+└── results/                       # Complete publication submission package
     ├── README.md                  # Results overview & figure/table index
+    ├── manuscript_ieee.tex        # Camera-ready IEEEtran LaTeX manuscript
+    ├── manuscript_draft.md        # Formatted Markdown submission draft
     ├── figures/                   # 12 High-resolution (300 DPI) publication figures
     ├── tables/                    # 12 Publication LaTeX tables + Markdown summary
-    └── metrics/                   # JSON evaluation logs across all 3 cohorts
+    └── metrics/                   # JSON evaluation logs
 ```
 
 ---
@@ -153,8 +151,8 @@ repository/
 Clone the repository and install dependencies in a clean virtual environment:
 
 ```bash
-git clone https://github.com/Vishal442005/NeuroSync-Moe.git
-cd NeuroSync-Moe
+git clone https://github.com/your-username/NeuroSync-MoE.git
+cd NeuroSync-MoE
 
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
@@ -199,40 +197,15 @@ python scripts/generate_publication_results.py
 
 ---
 
-## 📄 Manuscripts & Camera-Ready Deliverables
-
-All manuscripts, supplementary figures, and camera-ready exports are included directly in the root repository for transparency and immediate replication:
-
-1. **Elsevier BSPC Formatted Manuscript (manuscript_bspc.docx & manuscript_bspc.pdf):**
-   - Formatted strictly according to *Biomedical Signal Processing and Control* author guidelines (single-column, 1.5 line spacing, Times New Roman, booktabs publication tables).
-   - Contains all 16 peer-reviewed benchmark studies (2021--2026), 22 full bibliographic citations, McNemar's empirical tests, Cohen's $ effect sizes, sparse montage sensitivity (57 vs 16 vs 4 channels), and bedside edge deployment analysis.
-2. **IEEE TNSRE LaTeX Source (manuscript_ieee.tex):**
-   - Fully synchronized two-column IEEE Transactions template with all tables, equations, vector figures, and 22 references.
-3. **Markdown Manuscript Draft (manuscript_draft.md):**
-   - Complete GitHub-flavored markdown draft with clickable section links and table summaries.
-4. **Presentation Flowcharts (NeuroSync_MoE_Architecture_Flowcharts.pptx):**
-   - 6 high-resolution PowerPoint vector slides with Microsoft icons, zero text overflow, and simplified terminology:
-     - Slide 1: End-to-End Diagnostic Pipeline
-     - Slide 2: Two-Phase Training & Test-Time Inference
-     - Slide 3: Hierarchical Dual-Stream Mixture of Experts
-     - Slide 4: Diffusion-Guided Test-Time Adaptation (DG-TTA)
-     - Slide 5: Tri-Cohort Empirical Validation Benchmark
-     - Slide 6: Neuroscientific Explainability & Biomarker Attribution
-5. **Statistical Verification Data (
-esults/statistical_verification_and_sparse_montages.json):**
-   - Machine-readable raw contingency counts, McNemar $\chi^2$, Cohen's $, and sparse montage accuracy/F1 metrics.
-
----
-
 ## 📑 Citation
 
-If you use NeuroSync-MoE in your research, please cite the NeuroSync-MoE manuscript:
+If you use NeuroSync-MoE in your research, please cite our manuscript:
 
 ```bibtex
 @article{chandel2026neurosync,
   title   = {NeuroSync-MoE: Hierarchical Spectral-Spatial Mixture of Experts with Contrastive Pre-training and Test-Time Latent Diffusion for Subject-Independent EEG Alcoholism Biomarker Discovery},
   author  = {Chandel, Vishal and Sharma, Richa},
-  journal = {IEEE Transactions on Neural Systems and Rehabilitation Engineering},
+  journal = {Computers in Biology and Medicine},
   year    = {2026},
   note    = {Under Review}
 }

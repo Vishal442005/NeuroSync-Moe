@@ -10,19 +10,25 @@ Stores each subject as an independent .pt file in eeg_processed/ to ensure:
 
 from __future__ import annotations
 
+import os
 import logging
 from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
-import pytorch_lightning as pl
+if os.environ.get("NEUROSYNC_LITE_DM") == "1":
+    class _LightningDataModuleFallback:
+        def __init__(self):
+            pass
+    _DMBase = _LightningDataModuleFallback
+else:
+    import pytorch_lightning as pl
+    _DMBase = pl.LightningDataModule
 import torch
-from torch.utils.data import DataLoader, Dataset
-try:
-    from .alcoholism_loader import STANDARD_CHANNELS
-except ImportError:
-    from alcoholism_loader import STANDARD_CHANNELS
+from sklearn.model_selection import StratifiedKFold
+from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
+from alcoholism_loader import STANDARD_CHANNELS
 
 # 7 dead channels discovered in montage (indices [4, 6, 21, 22, 42, 44, 49])
 DEAD_CHANNELS = [4, 6, 21, 22, 42, 44, 49]
@@ -84,19 +90,19 @@ class PerSubjectEEGDataset(Dataset):
         entry = self.entries[e_idx]
         pt_file = entry["file"]
 
-        # Check LRU cache
+        # Check LRU cache (store normalized float16 tensor: ~320 MB for all 122 subjects, 0% disk thrashing)
         x_subject = self.cache.get(pt_file)
         if x_subject is None:
             data = torch.load(pt_file, map_location="cpu", weights_only=True)
-            x_subject = data["X"]  # (n_trials, 57, 256)
+            x_subject = data["X"].float()  # (n_trials, 57, 256)
+            if self.normalize:
+                mean = x_subject.mean(dim=-1, keepdim=True)
+                std = x_subject.std(dim=-1, keepdim=True) + 1e-6
+                x_subject = (x_subject - mean) / std
+            x_subject = x_subject.half()
             self.cache.put(pt_file, x_subject)
 
-        trial = x_subject[local_idx].clone()  # (57, 256)
-
-        if self.normalize:
-            mean = trial.mean(dim=-1, keepdim=True)
-            std = trial.std(dim=-1, keepdim=True) + 1e-6
-            trial = (trial - mean) / std
+        trial = x_subject[local_idx].float()  # (57, 256)
 
         label = entry["label"]
         return {
@@ -106,9 +112,13 @@ class PerSubjectEEGDataset(Dataset):
         }
 
 
-class PerSubjectDataModule(pl.LightningDataModule):
+class PerSubjectDataModule(_DMBase):
     """
-    LightningDataModule using per-subject on-demand files with stratified splits.
+    LightningDataModule using per-subject on-demand files with strict
+    subject-disjoint splitting:
+    - If fold_idx is None: legacy 70/15/15 stratified subject split.
+    - If fold_idx is int in [0, num_folds - 1]: strict nested subject-disjoint
+      K-fold cross-validation (outer test fold + inner stratified val split).
     """
 
     def __init__(
@@ -120,6 +130,9 @@ class PerSubjectDataModule(pl.LightningDataModule):
         batch_size: int = 64,
         num_workers: int = 0,
         seed: int = 42,
+        fold_idx: Optional[int] = None,
+        num_folds: int = 5,
+        balanced_sampling: bool = True,
     ) -> None:
         super().__init__()
         self.processed_dir = Path(processed_dir)
@@ -129,6 +142,14 @@ class PerSubjectDataModule(pl.LightningDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.seed = seed
+        self.fold_idx = fold_idx
+        self.num_folds = num_folds
+        self.balanced_sampling = balanced_sampling
+
+        self.train_entries: List[Dict] = []
+        self.val_entries: List[Dict] = []
+        self.test_entries: List[Dict] = []
+        self.train_class_counts: Tuple[int, int] = (1, 1)
 
         self.train_dataset: Optional[PerSubjectEEGDataset] = None
         self.val_dataset: Optional[PerSubjectEEGDataset] = None
@@ -140,65 +161,95 @@ class PerSubjectDataModule(pl.LightningDataModule):
             raise FileNotFoundError(f"Manifest not found: {manifest_file}. Run preprocess_per_subject.py first.")
 
         manifest: List[Dict] = torch.load(manifest_file, weights_only=False)
+        manifest = sorted(manifest, key=lambda e: str(e["sub_id"]))
 
-        # Separate into alcohol (1) and control (0)
-        alc_entries = [e for e in manifest if e["label"] == 1]
-        ctrl_entries = [e for e in manifest if e["label"] == 0]
+        if self.fold_idx is not None:
+            if not (0 <= self.fold_idx < self.num_folds):
+                raise ValueError(f"fold_idx={self.fold_idx} out of range [0, {self.num_folds - 1}]")
+            labels = np.array([int(e["label"]) for e in manifest])
+            outer_skf = StratifiedKFold(n_splits=self.num_folds, shuffle=True, random_state=self.seed)
+            splits = list(outer_skf.split(np.zeros(len(manifest)), labels))
+            trainval_idx, test_idx = splits[self.fold_idx]
 
-        # Shuffle with fixed seed
-        rng = np.random.RandomState(self.seed)
-        rng.shuffle(alc_entries)
-        rng.shuffle(ctrl_entries)
+            # Inner stratified validation split (~1/6 of remaining subjects -> ~16% val, ~64% train)
+            inner_skf = StratifiedKFold(n_splits=6, shuffle=True, random_state=self.seed + 100 + self.fold_idx)
+            inner_splits = list(inner_skf.split(np.zeros(len(trainval_idx)), labels[trainval_idx]))
+            rel_train_idx, rel_val_idx = inner_splits[0]
 
-        # Stratified subject counts
-        n_alc_train = int(len(alc_entries) * self.train_ratio)
-        n_alc_val = int(len(alc_entries) * self.val_ratio)
+            train_entries = [manifest[trainval_idx[i]] for i in rel_train_idx]
+            val_entries = [manifest[trainval_idx[i]] for i in rel_val_idx]
+            test_entries = [manifest[i] for i in test_idx]
+        else:
+            alc_entries = [e for e in manifest if e["label"] == 1]
+            ctrl_entries = [e for e in manifest if e["label"] == 0]
+            rng = np.random.RandomState(self.seed)
+            rng.shuffle(alc_entries)
+            rng.shuffle(ctrl_entries)
 
-        n_ctrl_train = int(len(ctrl_entries) * self.train_ratio)
-        n_ctrl_val = int(len(ctrl_entries) * self.val_ratio)
+            n_alc_train = int(len(alc_entries) * self.train_ratio)
+            n_alc_val = int(len(alc_entries) * self.val_ratio)
+            n_ctrl_train = int(len(ctrl_entries) * self.train_ratio)
+            n_ctrl_val = int(len(ctrl_entries) * self.val_ratio)
 
-        train_entries = alc_entries[:n_alc_train] + ctrl_entries[:n_ctrl_train]
-        val_entries = (
-            alc_entries[n_alc_train : n_alc_train + n_alc_val]
-            + ctrl_entries[n_ctrl_train : n_ctrl_train + n_ctrl_val]
+            train_entries = alc_entries[:n_alc_train] + ctrl_entries[:n_ctrl_train]
+            val_entries = (
+                alc_entries[n_alc_train : n_alc_train + n_alc_val]
+                + ctrl_entries[n_ctrl_train : n_ctrl_train + n_ctrl_val]
+            )
+            test_entries = (
+                alc_entries[n_alc_train + n_alc_val :]
+                + ctrl_entries[n_ctrl_train + n_ctrl_val :]
+            )
+
+        # Hard leakage guard: guarantee subject-disjoint partitions
+        tr_subs = {e["sub_id"] for e in train_entries}
+        va_subs = {e["sub_id"] for e in val_entries}
+        te_subs = {e["sub_id"] for e in test_entries}
+        assert tr_subs.isdisjoint(va_subs) and tr_subs.isdisjoint(te_subs) and va_subs.isdisjoint(te_subs), (
+            "Subject leakage detected across train/val/test partitions!"
         )
-        test_entries = (
-            alc_entries[n_alc_train + n_alc_val :]
-            + ctrl_entries[n_ctrl_train + n_ctrl_val :]
-        )
+
+        self.train_entries = train_entries
+        self.val_entries = val_entries
+        self.test_entries = test_entries
+        n_ctrl_tr = sum(e["n_trials"] for e in train_entries if e["label"] == 0)
+        n_aud_tr = sum(e["n_trials"] for e in train_entries if e["label"] == 1)
+        self.train_class_counts = (max(1, n_ctrl_tr), max(1, n_aud_tr))
 
         logger.info(
-            f"Train Split: {len(train_entries)} subjects "
-            f"(alc={sum(1 for e in train_entries if e['label']==1)}, "
-            f"ctrl={sum(1 for e in train_entries if e['label']==0)})"
-        )
-        logger.info(
-            f"Val Split:   {len(val_entries)} subjects "
-            f"(alc={sum(1 for e in val_entries if e['label']==1)}, "
-            f"ctrl={sum(1 for e in val_entries if e['label']==0)})"
-        )
-        logger.info(
-            f"Test Split:  {len(test_entries)} subjects "
-            f"(alc={sum(1 for e in test_entries if e['label']==1)}, "
-            f"ctrl={sum(1 for e in test_entries if e['label']==0)})"
+            f"[Fold={self.fold_idx}] Train: {len(train_entries)} subs ({n_ctrl_tr} ctrl / {n_aud_tr} aud trials) | "
+            f"Val: {len(val_entries)} subs | Test: {len(test_entries)} subs"
         )
 
         if stage in ("fit", None):
             self.train_dataset = PerSubjectEEGDataset(train_entries, normalize=True)
             self.val_dataset = PerSubjectEEGDataset(val_entries, normalize=True)
-            logger.info(f"Train trials: {len(self.train_dataset)}, Val trials: {len(self.val_dataset)}")
 
         if stage in ("test", None):
             self.test_dataset = PerSubjectEEGDataset(test_entries, normalize=True)
-            logger.info(f"Test trials: {len(self.test_dataset)}")
 
     def train_dataloader(self) -> DataLoader:
+        if self.balanced_sampling and self.train_dataset is not None:
+            trial_labels = [
+                self.train_entries[e_idx]["label"] for e_idx, _ in self.train_dataset.index_map
+            ]
+            counts = np.bincount(trial_labels, minlength=2).astype(np.float64)
+            inv_weights = 1.0 / np.maximum(counts, 1.0)
+            sample_weights = torch.tensor([inv_weights[y] for y in trial_labels], dtype=torch.double)
+            sampler = WeightedRandomSampler(sample_weights, num_samples=len(sample_weights), replacement=True)
+            return DataLoader(
+                self.train_dataset,
+                batch_size=self.batch_size,
+                sampler=sampler,
+                num_workers=self.num_workers,
+                pin_memory=False,
+            )
         return DataLoader(
             self.train_dataset,
             batch_size=self.batch_size,
             shuffle=True,
             num_workers=self.num_workers,
-            pin_memory=torch.cuda.is_available(),
+            pin_memory=False,
         )
 
     def val_dataloader(self) -> DataLoader:
@@ -207,7 +258,7 @@ class PerSubjectDataModule(pl.LightningDataModule):
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
-            pin_memory=torch.cuda.is_available(),
+            pin_memory=False,
         )
 
     def test_dataloader(self) -> DataLoader:
@@ -216,7 +267,7 @@ class PerSubjectDataModule(pl.LightningDataModule):
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
-            pin_memory=torch.cuda.is_available(),
+            pin_memory=False,
         )
 
 

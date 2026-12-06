@@ -46,6 +46,5 @@
   3. Tertiary OpenNeuro `ds005907` (53 subjects, 50,989 trials, 38 channels)
 - Evaluated strictly under subject-stratified holdout conditions (leak-free), achieving 64.68% holdout accuracy (+6.49% over EEGNet) and collapsing the generalization gap to 3.58%.
 
-### 5. Multi-Venue Submission Packages
-- **IEEE TNSRE LaTeX Package:** Standalone `main.tex`, `main.pdf` (12 pages), `IEEEtran.cls`, all vector PDF figures, and `neurosync_moe_latex_paper.zip` for Overleaf.
-- **Elsevier BSPC Word & PDF Deliverables:** `manuscript_bspc.docx` and `manuscript_bspc.pdf` fully updated.
+### 5. Elsevier Zero-APC Submission Packages
+- **Elsevier CBM / BSPC Deliverables:** `manuscript_bspc.docx`, `manuscript_bspc.pdf`, Highlights, CRediT Author Statement, Declaration of Interest, and Cover Letter (Zero-APC subscription track).

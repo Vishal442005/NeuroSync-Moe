@@ -1,15 +1,19 @@
 \begin{table*}[t]
 \centering
-\caption{Subject-Independent Performance on the Primary 57-Channel UCI EEG Benchmark (1,863 Unseen Test Trials Across 21 Withheld Subjects)}
+\caption{Nested Subject-Disjoint 5-Fold Cross-Validation on UCI Alcoholism EEG (122 Subjects, 11,057 Trials; Mean $\pm$ SD)}
 \label{tab:primary_benchmark}
-\begin{tabular}{lcccccc}
+\begin{tabular}{lccccc}
 \hline
-\textbf{Architecture} & \textbf{Pre-training} & \textbf{TTA Refinement} & \textbf{Accuracy (\%)} & \textbf{F1-Score (\%)} & \textbf{AUC-ROC} & \textbf{Cohen's $\kappa$} \\
+\textbf{Model} & \textbf{Balanced Acc (\%)} & \textbf{Macro-F1 (\%)} & \textbf{ROC-AUC} & \textbf{Subject AUC} & \textbf{Cohen's $\kappa$} \\
 \hline
-Flat MoE (Ablation) & None & None & 51.15\% & 48.02\% & 0.355 & -0.161 \\
-EEGNet (Lawhern et al., 2018) & None & None & 58.19\% & 58.22\% & 0.516 & 0.088 \\
-NeuroSync-MoE (Base) & SS-CSP & None & 56.79\% & 52.93\% & 0.446 & -0.050 \\
-\textbf{NeuroSync-MoE + DG-TTA (Proposed)} & SS-CSP & Latent Score DDPM & \textbf{57.06\%} & \textbf{53.12\%} & \textbf{0.449} & \textbf{-0.046} \\
+FBCNet (Mane et al., 2021) & 64.60 $\pm$ 5.76 & 64.13 $\pm$ 5.81 & 0.7038 $\pm$ 0.0737 & 0.7191 & +0.292 \\
+FlatMoE (Ablation) & 66.56 $\pm$ 5.39 & 66.29 $\pm$ 5.27 & 0.7394 $\pm$ 0.0802 & 0.7794 & +0.331 \\
+BIOT-Backbone (From Scratch) & 67.49 $\pm$ 3.57 & 67.43 $\pm$ 3.74 & 0.7470 $\pm$ 0.0556 & 0.8150 & +0.352 \\
+EEGConformer (Song et al., 2023) & 69.32 $\pm$ 2.40 & 69.14 $\pm$ 1.86 & 0.7613 $\pm$ 0.0183 & 0.8241 & +0.385 \\
+EEGNet (Lawhern et al., 2018) & 70.97 $\pm$ 2.56 & 70.54 $\pm$ 2.02 & 0.7849 $\pm$ 0.0321 & 0.8489 & +0.414 \\
+NeuroSync-MoE v1 (Base) & 69.88 $\pm$ 3.76 & 69.60 $\pm$ 3.52 & 0.7733 $\pm$ 0.0443 & 0.8381 & +0.395 \\
+NeuroSync-MoE v2 (Proposed) & 70.02 $\pm$ 3.60 & 69.75 $\pm$ 3.54 & 0.7726 $\pm$ 0.0476 & 0.8285 & +0.397 \\
+\textbf{NeuroSync-MoE v2 + DG-TTA} & \textbf{70.22 $\pm$ 3.51} & \textbf{69.95 $\pm$ 3.58} & \textbf{0.7725 $\pm$ 0.0481} & \textbf{0.8285} & \textbf{+0.400} \\
 \hline
 \end{tabular}
 \end{table*}
